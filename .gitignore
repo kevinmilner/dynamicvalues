@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.aux
+*.fls
+*.fdb_latexmk
+*.lof
+*.log
+*.lot
+*.out
+*.synctex.gz
+*.toc
+examples/main.pdf

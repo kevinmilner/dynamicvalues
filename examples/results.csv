@@ -1,0 +1,6 @@
+key,value
+hazard.pga.max,0.847
+hazard.uncertainty,"$0.847 \pm 0.032$"
+mfd.m6.5.rate,1.23 \times 10^{-3}
+ruptures.total,"121,500"
+model.name,\textit{NSHM23}

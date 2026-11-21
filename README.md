@@ -1,0 +1,80 @@
+# dynamicvalues
+
+Load scientific results from two-column CSV files and use them in a LaTeX manuscript. Update the CSV when the results change. To prepare a journal submission, use the Python utility to make a separate copy with the values written directly into the source.
+
+## Overleaf or local LaTeX
+
+Put [dynamicvalues.sty](dynamicvalues.sty) beside the main document. For a minimal Overleaf project, upload that file, [examples/main.tex](examples/main.tex), and [examples/results.csv](examples/results.csv) to the project root. Set **Compiler** to **pdfLaTeX** and compile. The package only needs the LaTeX kernel and its bundled LaTeX3 interfaces. It expects a LaTeX format dated November 2023 or newer and uses no shell escape or external programs.
+
+In your own document, load the package and CSV files in the preamble. CSV paths are relative to the build directory in a typical Overleaf or local project.
+
+~~~latex
+\usepackage{dynamicvalues}
+\loadvalues{results.csv}
+\loadvalues{results-extra.csv}
+~~~
+
+~~~latex
+The maximum PGA for \dynval{model.name} was \dynval{hazard.pga.max} g.
+The estimate is \dynval{hazard.uncertainty} g.
+In math mode, write $\lambda=\dynval{mfd.m6.5.rate}$.
+~~~
+
+The lookup command is `\dynval`. The package raises an error if either of its public command names is already defined when loaded.
+
+## CSV format
+
+~~~csv
+key,value
+hazard.pga.max,0.847
+hazard.uncertainty,"$0.847 \pm 0.032$"
+mfd.m6.5.rate,1.23 \times 10^{-3}
+model.name,\textit{NSHM23}
+run.count,"121,500"
+experiment.label,"Result, labelled ""A"""
+hazard.bias-percent,-3.2\%
+optional.note,
+~~~
+
+- Use UTF-8 and one record per physical line. LF and CRLF, an initial UTF-8 BOM, and blank lines are accepted. Each nonblank row has exactly two fields.
+- The header is optional. The first nonblank record is skipped if its decoded fields are exactly `key,value` or its first field fails the key grammar below. A syntactically valid first key with a different value is data. This heuristic can also skip a typo in the first key of a headerless file. Malformed field syntax is an error even on the first record.
+- Keys are case-sensitive and may contain ASCII letters, digits, periods, underscores, and hyphens in any position. Use the exact key inside `\dynval{...}`.
+- Quote a field to include a comma or double quote. Write a double quote inside a quoted field as two double quotes. Backslashes have no special CSV meaning. Always quote a value if it needs leading or trailing ASCII spaces or tabs. Both readers discard exterior field padding and preserve whitespace inside the quotes at the CSV layer. The TeX tokenizer then applies its usual whitespace rules.
+- Empty values are valid. A duplicate key in a single file is an error. Across files, the last load wins and emits a warning with both filenames. Unused keys are silent. Missing files and malformed records are errors, with CSV line numbers for record errors. An undefined lookup issues a warning and typesets a visible marker with the key.
+
+## Where lookups work
+
+Use `\dynval` in prose, ordinary macro arguments such as `\textbf{...}`, inline and display math, table cells, captions, and section headings. Values are ordinary LaTeX fragments. Supply math delimiters if the fragment needs them in text mode. Number formats, significant figures, and units come from the CSV.
+
+The lookup is protected so it survives moving arguments such as table-of-contents entries. Expansion-only consumers such as `\edef`, `\csname`, and number or filename parsers may need literal values or a different interface. With `hyperref`, headings with plain values produce ordinary bookmarks. For math or other markup unsupported in PDF strings, wrap the lookup in `\texorpdfstring{\dynval{key}}{Plain text}` or provide both forms in the CSV value.
+
+Keep values to a single balanced LaTeX fragment under standard document catcodes. Escape literal percent and hash signs as `\%` and `\#`. Balanced braces, escaped braces, math syntax, alignment tokens, and ordinary control sequences are allowed. Bare comments and parameter tokens, a dangling backslash, TeX `^^` notation, and direct nested `\dynval` calls are rejected. Fragments that require local catcode changes, verbatim scanning, or unmatched group boundaries are outside the supported format. Unicode characters need the same engine, fonts, or LaTeX support as if they appeared directly in your document.
+
+## Make a submission copy
+
+Run with Python 3.9 or newer. The tool uses only the standard library.
+
+~~~bash
+python3 tools/flatten_values.py path/to/main.tex --output path/to/submission
+~~~
+
+The directory containing `main.tex` is the project root by default. To use a different build root, pass `--root path/to/project`. Compile the generated entry point from the corresponding output root. Use a fresh output directory outside the source tree or a new direct child of the root.
+
+The tool follows literal, project-relative `\input` and `\include` paths, including preamble files, keeping the directory layout. It reads CSV loads in preamble order, removes dynamicvalues setup, and substitutes CSV source at each lookup. It copies other project files, including graphics, bibliography files, classes, and styles. It omits the loaded CSVs, `dynamicvalues.sty`, VCS metadata, and stale LaTeX auxiliary files for scanned sources. Use a build root containing the material you intend to copy. Project asset symlinks are copied as links. The source tree is left untouched and unresolved lookups fail before output is written.
+
+The scanner preserves comments, common verbatim and code environments, inline literal commands such as `\verb`, and literal text in constructs such as `\detokenize{...}`. It can edit `\usepackage` or `\RequirePackage` lists that also name other packages. Common unsupported constructions such as macro-generated filenames, conditional lookups or file loads, `\includeonly`, and command aliasing produce errors. The scanner does not execute TeX. Custom catcodes, custom verbatim constructs, and references or input commands generated by macros or hidden inside unscanned classes or packages are outside its scope. Compile the copy and check the manuscript before submitting.
+
+In source, adjacent letters can merge with a LaTeX control word. The flattener inserts a control-word separator when it can preserve tokenization. If an inserted value ends with a bare control word and the source needs the whitespace that follows the lookup, delimit the value in the CSV, for example `{\LaTeX}` or `\LaTeX{}`.
+
+## Implementation and tests
+
+The package uses the LaTeX3 string input functions to read each row with the punctuation inert. A two-field parser decodes CSV quoting first and splits ordinary unquoted rows directly. Each checked value is then rescanned under standard document catcodes into unexpanded TeX tokens and stored in a dictionary backed by TeX's control-sequence hash table. Rescanning at load time lets document code execute later where the lookup appears. TeX trims physical trailing padding on input, which is why significant field padding belongs inside quotes. The Python tool mirrors the row grammar and edits source offsets with a LaTeX-aware scanner.
+
+See the [LaTeX3 interface reference](https://mirror.math.princeton.edu/pub/CTAN/macros/latex/required/l3kernel/interface3.pdf) for string input and rescanning, and the [csvsimple manual](https://tug.ctan.org/macros/latex2e/contrib/csvsimple/csvsimple.pdf) for the alternative table-oriented CSV approach and its special-character settings.
+
+~~~bash
+python3 -m unittest discover -s tests -v
+DYNAMICVALUES_ENGINE=lualatex python3 -m unittest discover -s tests -v
+~~~
+
+The integration tests use `pdflatex` by default with shell escape disabled. Install Poppler's `pdftotext` to test rendered output, including PDF text parity between the dynamic and flattened manuscripts. The suite checks bookmarks, moving arguments, row syntax, error cases, and flat compilation with the runtime package and CSV files removed.

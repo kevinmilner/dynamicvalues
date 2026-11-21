@@ -1,0 +1,293 @@
+\NeedsTeXFormat{LaTeX2e}[2023-11-01]
+\ProvidesExplPackage{dynamicvalues}{2026-11-21}{0.1.0}
+  {Substitute LaTeX values from CSV lookup tables}
+
+\msg_new:nnn { dynamicvalues } { command-exists }
+  { Command~\token_to_str:N #1~is~already~defined. }
+\msg_new:nnn { dynamicvalues } { file-missing }
+  { Cannot~open~CSV~file~'#1'. }
+\msg_new:nnn { dynamicvalues } { bad-record }
+  { CSV~file~'#1',~line~#2:~#3. }
+\msg_new:nnn { dynamicvalues } { duplicate }
+  { CSV~file~'#1',~line~#2:~duplicate~key~'#3'. }
+\msg_new:nnn { dynamicvalues } { replaced }
+  { CSV~file~'#1',~line~#2:~key~'#3'~replaces~a~value~from~'#4'. }
+\msg_new:nnn { dynamicvalues } { undefined }
+  { Undefined~key~'\tl_to_str:n {#1}'. }
+
+\clist_map_inline:nn { \dynval, \loadvalues }
+  {
+    \cs_if_exist:NT #1
+      { \msg_fatal:nnn { dynamicvalues } { command-exists } {#1} }
+  }
+
+\int_new:N \g__dynamicvalues_file_id_int
+\ior_new:N \l__dynamicvalues_csv_ior
+\int_new:N \l__dynamicvalues_line_int
+\int_new:N \l__dynamicvalues_brace_depth_int
+\bool_new:N \l__dynamicvalues_first_record_bool
+\bool_new:N \l__dynamicvalues_valid_source_bool
+\tl_new:N \l__dynamicvalues_row_tl
+\tl_new:N \l__dynamicvalues_key_tl
+\tl_new:N \l__dynamicvalues_value_tl
+\tl_new:N \l__dynamicvalues_source_tl
+\seq_new:N \l__dynamicvalues_fields_seq
+\seq_new:N \l__dynamicvalues_braces_seq
+\tl_const:Ne \c__dynamicvalues_tab_tl { \char_generate:nn { 9 } { 12 } }
+
+% Use the same field grammar as the Python flattener. Quoting is decoded
+% while the row is still a string, with no TeX category codes in play.
+\regex_const:Nn \c__dynamicvalues_row_regex
+  {
+    \A [\x{20}\x{09}]* ( " (?: [^"] | "" )* " | [^",]*? ) [\x{20}\x{09}]*
+    ,   [\x{20}\x{09}]* ( " (?: [^"] | "" )* " | [^",]*? ) [\x{20}\x{09}]* \Z
+  }
+\regex_const:Nn \c__dynamicvalues_key_regex { \A [A-Za-z0-9_.\-]+ \Z }
+\regex_const:Nn \c__dynamicvalues_blank_regex { \A [\x{20}\x{09}]* \Z }
+\regex_const:Nn \c__dynamicvalues_source_check_regex { [\\\%\#\^\{\}] }
+\regex_const:Nn \c__dynamicvalues_control_regex { \\ (?: [A-Za-z]+ | . ) }
+\regex_const:Nn \c__dynamicvalues_nested_regex
+  { \A (?: [^\\] | \\ (?: [A-Za-z]+ | . ) )*? \\ (?: dynval | loadvalues ) (?: [^A-Za-z] | \Z ) }
+\cs_generate_variant:Nn \regex_extract_once:NnNTF { NVN }
+\cs_generate_variant:Nn \regex_match:NnTF { NV }
+\cs_generate_variant:Nn \regex_match:nnTF { nV }
+\cs_generate_variant:Nn \regex_extract_all:nnN { nV }
+\cs_generate_variant:Nn \tl_if_in:nnTF { Vn, VV }
+
+\cs_new_protected:Npn \__dynamicvalues_decode_field:N #1
+  {
+    \regex_replace_once:nnN { \A " (.*) " \Z } { \1 } #1
+    \regex_replace_all:nnN { "" } { " } #1
+  }
+
+\cs_new_protected:Npn \__dynamicvalues_record_error:nn #1#2
+  {
+    \msg_error:nneee { dynamicvalues } { bad-record }
+      {#1} { \int_use:N \l__dynamicvalues_line_int } {#2}
+  }
+
+\cs_new_protected:Npn \__dynamicvalues_check_source:
+  {
+    \bool_set_true:N \l__dynamicvalues_valid_source_bool
+    \tl_set_eq:NN \l__dynamicvalues_source_tl \l__dynamicvalues_value_tl
+    % Remove complete control sequences to examine only unescaped syntax.
+    \regex_replace_all:NnN \c__dynamicvalues_control_regex { }
+      \l__dynamicvalues_source_tl
+    \regex_match:nVTF { [\\\%\#] } \l__dynamicvalues_source_tl
+      { \bool_set_false:N \l__dynamicvalues_valid_source_bool }
+      {
+        \int_zero:N \l__dynamicvalues_brace_depth_int
+        \regex_extract_all:nVN { [\{\}] } \l__dynamicvalues_source_tl
+          \l__dynamicvalues_braces_seq
+        \seq_map_inline:Nn \l__dynamicvalues_braces_seq
+          {
+            \str_if_eq:nVTF {##1} \c_left_brace_str
+              { \int_incr:N \l__dynamicvalues_brace_depth_int }
+              { \int_decr:N \l__dynamicvalues_brace_depth_int }
+            \int_compare:nNnT \l__dynamicvalues_brace_depth_int < { 0 }
+              { \seq_map_break: }
+          }
+        \int_compare:nNnF \l__dynamicvalues_brace_depth_int = { 0 }
+          { \bool_set_false:N \l__dynamicvalues_valid_source_bool }
+      }
+  }
+
+\cs_new_protected:Npn \__dynamicvalues_store:n #1
+  {
+    \regex_match:NVTF \c__dynamicvalues_source_check_regex \l__dynamicvalues_value_tl
+      { \__dynamicvalues_validate_and_store:n {#1} }
+      { \__dynamicvalues_store_checked:n {#1} }
+  }
+
+\cs_new_protected:Npn \__dynamicvalues_validate_and_store:n #1
+  {
+    \regex_match:nVTF { \^\^ } \l__dynamicvalues_value_tl
+      { \__dynamicvalues_record_error:nn {#1} { Unsupported~double~caret~in~value } }
+      {
+        \regex_match:NVTF \c__dynamicvalues_nested_regex \l__dynamicvalues_value_tl
+          {
+            \__dynamicvalues_record_error:nn {#1}
+              { Dynamicvalues~commands~inside~a~value~are~unsupported }
+          }
+          {
+            \__dynamicvalues_check_source:
+            \bool_if:NTF \l__dynamicvalues_valid_source_bool
+              { \__dynamicvalues_store_checked:n {#1} }
+              {
+                \__dynamicvalues_record_error:nn {#1}
+                  { Value~has~unbalanced~braces,~a~bare~percent/hash,~or~a~dangling~backslash }
+              }
+          }
+      }
+  }
+
+\cs_new_protected:Npn \__dynamicvalues_store_checked:n #1
+  {
+    \cs_if_exist:cTF { g__dynamicvalues_id:\l__dynamicvalues_key_tl }
+      {
+        \int_compare:nNnTF
+          { \use:c { g__dynamicvalues_id:\l__dynamicvalues_key_tl } }
+          =
+          { \g__dynamicvalues_file_id_int }
+          {
+            \msg_error:nneee { dynamicvalues } { duplicate } {#1}
+              { \int_use:N \l__dynamicvalues_line_int } { \l__dynamicvalues_key_tl }
+          }
+          {
+            \msg_warning:nneeee { dynamicvalues } { replaced } {#1}
+              { \int_use:N \l__dynamicvalues_line_int } { \l__dynamicvalues_key_tl }
+              { \use:c { g__dynamicvalues_origin:\l__dynamicvalues_key_tl } }
+            \__dynamicvalues_save:n {#1}
+          }
+      }
+      { \__dynamicvalues_save:n {#1} }
+  }
+
+\cs_new_protected:Npn \__dynamicvalues_save:n #1
+  {
+    % Each valid key has its own dictionary entry in TeX's hash table.
+    % The current load ID distinguishes duplicates within and across files.
+    \cs_gset:cpe { g__dynamicvalues_id:\l__dynamicvalues_key_tl }
+      { \int_use:N \g__dynamicvalues_file_id_int }
+    \cs_gset:cpn { g__dynamicvalues_origin:\l__dynamicvalues_key_tl } {#1}
+    % Standard document catcodes avoid inheriting expl3 or caller-local
+    % syntax. Scanning never expands the decoded value.
+    \tl_set_rescan:NnV \l__dynamicvalues_source_tl
+      { \cctab_select:N \c_document_cctab } \l__dynamicvalues_value_tl
+    \cs_gset:cpe { g__dynamicvalues_value:\l__dynamicvalues_key_tl }
+      { \exp_not:V \l__dynamicvalues_source_tl }
+  }
+
+\cs_new_protected:Npn \__dynamicvalues_record:n #1
+  {
+    \tl_if_in:VnTF \l__dynamicvalues_row_tl { " }
+      { \__dynamicvalues_quoted_record:n {#1} }
+      {
+        \tl_if_in:VVTF \l__dynamicvalues_row_tl \c__dynamicvalues_tab_tl
+          {
+            \regex_match:NVTF \c__dynamicvalues_blank_regex \l__dynamicvalues_row_tl
+              { }
+              { \__dynamicvalues_quoted_record:n {#1} }
+          }
+          {
+            % The usual generated row needs only a delimited split and trim.
+            \exp_after:wN \__dynamicvalues_unquoted_record:w
+              \l__dynamicvalues_row_tl ,, \q_stop {#1}
+          }
+      }
+  }
+
+\cs_new_protected:Npn \__dynamicvalues_unquoted_record:w #1 , #2 , #3 \q_stop #4
+  {
+    \str_if_eq:nnTF {#3} { , }
+      {
+        \tl_set:Nn \l__dynamicvalues_key_tl {#1}
+        \tl_set:Nn \l__dynamicvalues_value_tl {#2}
+        \tl_trim_spaces:N \l__dynamicvalues_key_tl
+        \tl_trim_spaces:N \l__dynamicvalues_value_tl
+        \__dynamicvalues_fields:n {#4}
+      }
+      { \__dynamicvalues_bad_fields:n {#4} }
+  }
+
+\cs_new_protected:Npn \__dynamicvalues_quoted_record:n #1
+  {
+    \regex_extract_once:NVNTF \c__dynamicvalues_row_regex
+      \l__dynamicvalues_row_tl \l__dynamicvalues_fields_seq
+      {
+        \seq_pop_left:NN \l__dynamicvalues_fields_seq \l_tmpa_tl
+        \seq_pop_left:NN \l__dynamicvalues_fields_seq \l__dynamicvalues_key_tl
+        \seq_pop_left:NN \l__dynamicvalues_fields_seq \l__dynamicvalues_value_tl
+        \__dynamicvalues_decode_field:N \l__dynamicvalues_key_tl
+        \__dynamicvalues_decode_field:N \l__dynamicvalues_value_tl
+        \__dynamicvalues_fields:n {#1}
+      }
+      { \__dynamicvalues_bad_fields:n {#1} }
+  }
+
+\cs_new_protected:Npn \__dynamicvalues_bad_fields:n #1
+  {
+    \bool_set_false:N \l__dynamicvalues_first_record_bool
+    \__dynamicvalues_record_error:nn {#1} { Expected~two~well-formed~CSV~fields }
+  }
+
+\cs_new_protected:Npn \__dynamicvalues_fields:n #1
+  {
+    \bool_if:NTF \l__dynamicvalues_first_record_bool
+      {
+        \bool_set_false:N \l__dynamicvalues_first_record_bool
+        \bool_lazy_and:nnF
+          { \str_if_eq_p:Vn \l__dynamicvalues_key_tl { key } }
+          { \str_if_eq_p:Vn \l__dynamicvalues_value_tl { value } }
+          {
+            \regex_match:NVTF \c__dynamicvalues_key_regex \l__dynamicvalues_key_tl
+              { \__dynamicvalues_store:n {#1} }
+              { }
+          }
+      }
+      {
+        \regex_match:NVTF \c__dynamicvalues_key_regex \l__dynamicvalues_key_tl
+          { \__dynamicvalues_store:n {#1} }
+          { \__dynamicvalues_record_error:nn {#1} { Invalid~key~\l__dynamicvalues_key_tl } }
+      }
+  }
+
+\cs_new_protected:Npn \__dynamicvalues_read:n #1
+  {
+    \group_begin:
+      \int_gincr:N \g__dynamicvalues_file_id_int
+      \int_zero:N \l__dynamicvalues_line_int
+      \bool_set_true:N \l__dynamicvalues_first_record_bool
+      \ior_open:NnTF \l__dynamicvalues_csv_ior {#1}
+        {
+          \ior_str_map_inline:Nn \l__dynamicvalues_csv_ior
+            {
+              \int_incr:N \l__dynamicvalues_line_int
+              \tl_set:Nn \l__dynamicvalues_row_tl {##1}
+              \int_compare:nNnT \l__dynamicvalues_line_int = { 1 }
+                {
+                  \sys_if_engine_pdftex:TF
+                    {
+                      \regex_replace_once:nnN { \A \x{EF}\x{BB}\x{BF} } { }
+                        \l__dynamicvalues_row_tl
+                    }
+                    {
+                      \regex_replace_once:nnN { \A \x{FEFF} } { }
+                        \l__dynamicvalues_row_tl
+                    }
+                }
+              \tl_if_blank:VTF \l__dynamicvalues_row_tl
+                { }
+                { \__dynamicvalues_record:n {#1} }
+            }
+          \ior_close:N \l__dynamicvalues_csv_ior
+        }
+        { \msg_error:nnn { dynamicvalues } { file-missing } {#1} }
+    \group_end:
+  }
+
+\NewDocumentCommand \loadvalues { m } { \__dynamicvalues_read:n {#1} }
+\cs:w @onlypreamble \cs_end: \loadvalues
+
+\cs_new:Npn \__dynamicvalues_placeholder:n #1 { [??~\tl_to_str:n {#1}~??] }
+\NewDocumentCommand \dynval { m }
+  {
+    \cs_if_exist:cTF { g__dynamicvalues_value:\tl_to_str:n {#1} }
+      { \use:c { g__dynamicvalues_value:\tl_to_str:n {#1} } }
+      {
+        \msg_warning:nnn { dynamicvalues } { undefined } {#1}
+        \mbox { \texttt { \__dynamicvalues_placeholder:n {#1} } }
+      }
+  }
+
+\cs_new:Npn \__dynamicvalues_bookmark:n #1
+  {
+    \cs_if_exist:cTF { g__dynamicvalues_value:\tl_to_str:n {#1} }
+      { \use:c { g__dynamicvalues_value:\tl_to_str:n {#1} } }
+      { \__dynamicvalues_placeholder:n {#1} }
+  }
+\AddToHook { begindocument }
+  {
+    \cs_if_exist:NT \pdfstringdefDisableCommands
+      { \pdfstringdefDisableCommands { \let \dynval \__dynamicvalues_bookmark:n } }
+  }

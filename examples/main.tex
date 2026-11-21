@@ -1,0 +1,28 @@
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{hyperref}
+\usepackage{dynamicvalues}
+\loadvalues{results.csv}
+
+\begin{document}
+
+\section{Peak ground acceleration: \dynval{hazard.pga.max} g}
+
+The maximum PGA for \dynval{model.name} was \dynval{hazard.pga.max} g.
+The uncertainty estimate was \dynval{hazard.uncertainty} g.
+
+\[
+  \lambda_{6.5} = \dynval{mfd.m6.5.rate} \;\mathrm{yr}^{-1}.
+\]
+
+\begin{table}[h]
+  \centering
+  \caption{Results for \dynval{model.name}.}
+  \begin{tabular}{lr}
+    Quantity & Value \\
+    Maximum PGA (g) & \dynval{hazard.pga.max} \\
+    Ruptures & \dynval{ruptures.total}
+  \end{tabular}
+\end{table}
+
+\end{document}
