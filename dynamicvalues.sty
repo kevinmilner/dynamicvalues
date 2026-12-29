@@ -1,5 +1,5 @@
 \NeedsTeXFormat{LaTeX2e}[2023-11-01]
-\ProvidesExplPackage{dynamicvalues}{2026-11-21}{0.1.0}
+\ProvidesExplPackage{dynamicvalues}{2026-12-29}{0.2.0}
   {Substitute LaTeX values from CSV lookup tables}
 
 \msg_new:nnn { dynamicvalues } { command-exists }
@@ -15,7 +15,7 @@
 \msg_new:nnn { dynamicvalues } { undefined }
   { Undefined~key~'\tl_to_str:n {#1}'. }
 
-\clist_map_inline:nn { \dynval, \loadvalues }
+\clist_map_inline:nn { \dynval, \dynvalraw, \loadvalues }
   {
     \cs_if_exist:NT #1
       { \msg_fatal:nnn { dynamicvalues } { command-exists } {#1} }
@@ -47,7 +47,7 @@
 \regex_const:Nn \c__dynamicvalues_source_check_regex { [\\\%\#\^\{\}] }
 \regex_const:Nn \c__dynamicvalues_control_regex { \\ (?: [A-Za-z]+ | . ) }
 \regex_const:Nn \c__dynamicvalues_nested_regex
-  { \A (?: [^\\] | \\ (?: [A-Za-z]+ | . ) )*? \\ (?: dynval | loadvalues ) (?: [^A-Za-z] | \Z ) }
+  { \A (?: [^\\] | \\ (?: [A-Za-z]+ | . ) )*? \\ (?: dynval(?:raw)? | loadvalues ) (?: [^A-Za-z] | \Z ) }
 \cs_generate_variant:Nn \regex_extract_once:NnNTF { NVN }
 \cs_generate_variant:Nn \regex_match:NnTF { NV }
 \cs_generate_variant:Nn \regex_match:nnTF { nV }
@@ -269,23 +269,29 @@
 \NewDocumentCommand \loadvalues { m } { \__dynamicvalues_read:n {#1} }
 \cs:w @onlypreamble \cs_end: \loadvalues
 
+% Keep the lookup expandable and let the caller choose how to report a missing key.
+\cs_new:Npn \__dynamicvalues_lookup:nn #1#2
+  { \cs_if_exist_use:cF { g__dynamicvalues_value:\tl_to_str:n {#1} } {#2} }
+
 \cs_new:Npn \__dynamicvalues_placeholder:n #1 { [??~\tl_to_str:n {#1}~??] }
 \NewDocumentCommand \dynval { m }
   {
-    \cs_if_exist:cTF { g__dynamicvalues_value:\tl_to_str:n {#1} }
-      { \use:c { g__dynamicvalues_value:\tl_to_str:n {#1} } }
+    \__dynamicvalues_lookup:nn {#1}
       {
         \msg_warning:nnn { dynamicvalues } { undefined } {#1}
         \mbox { \texttt { \__dynamicvalues_placeholder:n {#1} } }
       }
   }
 
-\cs_new:Npn \__dynamicvalues_bookmark:n #1
+% A number parser needs the value during expansion and can't typeset a placeholder.
+\NewExpandableDocumentCommand \dynvalraw { m }
   {
-    \cs_if_exist:cTF { g__dynamicvalues_value:\tl_to_str:n {#1} }
-      { \use:c { g__dynamicvalues_value:\tl_to_str:n {#1} } }
-      { \__dynamicvalues_placeholder:n {#1} }
+    \__dynamicvalues_lookup:nn {#1}
+      { \msg_expandable_error:nnn { dynamicvalues } { undefined } {#1} }
   }
+
+\cs_new:Npn \__dynamicvalues_bookmark:n #1
+  { \__dynamicvalues_lookup:nn {#1} { \__dynamicvalues_placeholder:n {#1} } }
 \AddToHook { begindocument }
   {
     \cs_if_exist:NT \pdfstringdefDisableCommands
