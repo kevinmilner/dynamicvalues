@@ -20,11 +20,30 @@ The estimate is \dynval{hazard.uncertainty} g.
 In math mode, write $\lambda=\dynval{mfd.m6.5.rate}$.
 ~~~
 
-Use `\dynval{key}` for typesetting and `\dynvalraw{key}` for parsers that need to expand the value, including `siunitx`. Both look up the same CSV entry. The package raises an error if any of its public commands is already defined when loaded.
+Use `\dynval{key}` for typesetting and `\dynvalraw{key}` for parsers that need to expand the value. The rounding commands below use the same keys. The package raises an error if any of its public commands is already defined when loaded.
 
 ## Numbers and units with siunitx
 
-To let `siunitx` control rounding, digit grouping, and units, store a number such as `0.84736`, `121500`, or `1.23e-3` in the CSV. This example uses `siunitx` v3 and [the sample CSV](examples/results.csv), which gives peak ground acceleration (PGA) in units of standard gravity.
+`siunitx` is optional. To use `\dynround` or `\dynroundqty`, load `\usepackage{siunitx}` (v3) in the preamble, in either order with `dynamicvalues`. The helpers check for `siunitx` when called and give a package error with the required preamble line if it is missing.
+
+For a row `obs.gnmi.union.m5.rate,27.045935`, use the following lookups in your manuscript.
+
+~~~latex
+\dynround{1}{obs.gnmi.union.m5.rate}            % 27.0
+\dynround[figures]{2}{obs.gnmi.union.m5.rate}   % 27
+\dynroundqty{2}{obs.gnmi.union.m5.rate}{events/yr} % 27.05 events/yr
+~~~
+
+Both commands take an optional `[mode]`, then `{precision}{key}`. `\dynroundqty` takes an additional `{unit}`. They pass the mode and precision to `\num` or `\qty` for that call. Other formatting options follow your `\sisetup` settings. For example, `\sisetup{round-pad=false}` omits trailing zeros added by rounding.
+
+| Mode | Meaning of precision | Example |
+| --- | --- | --- |
+| `places` (default) | Decimal places | `\dynround{2}{rate}` rounds `27.045935` to `27.05`. |
+| `figures` | Significant figures | `\dynround[figures]{2}{rate}` rounds `27.045935` to `27`. |
+| `uncertainty` | Significant figures in the uncertainty | `\dynround[uncertainty]{1}{estimate}` rounds `1.2345(67)` to `1.235(7)`. |
+| `none` | Precision is ignored | `\dynround[none]{1}{rate}` disables rounding for this call. |
+
+Store plain numeric input, such as `0.84736`, `121500`, or `1.23e-3`, when `siunitx` handles the formatting. Use `\dynvalraw` for custom options and aligned `S` columns. This example uses [the sample CSV](examples/results.csv), which gives peak ground acceleration (PGA) in units of standard gravity.
 
 ~~~latex
 \documentclass{article}
@@ -35,7 +54,7 @@ To let `siunitx` control rounding, digit grouping, and units, store a number suc
 
 \begin{document}
 The maximum PGA was
-\qty[round-mode=places,round-precision=2]{\dynvalraw{hazard.pga.max}}{\standardgravity}.
+\dynroundqty{2}{hazard.pga.max}{\standardgravity}.
 
 \begin{tabular}{l S[table-format=1.3]}
   Maximum PGA & \dynvalraw{hazard.pga.max} \\
@@ -66,7 +85,7 @@ optional.note,
 - Keys are case-sensitive and may contain ASCII letters, digits, periods, underscores, and hyphens in any position. Use the exact key inside `\dynval{...}` or `\dynvalraw{...}`.
 - Quote a field to include a comma or double quote. Write a double quote inside a quoted field as two double quotes. Backslashes have no special CSV meaning. Always quote a value if it needs leading or trailing ASCII spaces or tabs. Both readers discard exterior field padding and preserve whitespace inside the quotes at the CSV layer. The TeX tokenizer then applies its usual whitespace rules.
 - Empty values are valid. A duplicate key in a single file is an error. Across files, the last load wins and emits a warning with both filenames. Unused keys are silent. Missing files and malformed records are errors, with CSV line numbers for record errors.
-- For a missing key, `\dynval` issues a warning and prints a visible marker with the key. `\dynvalraw` raises a compilation error naming the key because a numeric parser cannot use the marker. A defined empty field expands to empty content, which the receiving command must be able to handle.
+- For a missing key, `\dynval` issues a warning and prints a visible marker with the key. `\dynvalraw`, `\dynround`, and `\dynroundqty` raise a compilation error naming the key because a numeric parser cannot use the marker. A defined empty field expands to empty content, which the receiving command must be able to handle.
 
 ## Where lookups work
 
@@ -76,7 +95,7 @@ Use `\dynval` in prose, ordinary macro arguments such as `\textbf{...}`, inline 
 
 `\dynvalraw` is expandable, so `\edef\maxpga{\dynvalraw{hazard.pga.max}}` captures the value at definition time. Use it with values suitable for the receiving context. TeX can expand commands inside the value during an `\edef` or a write to an auxiliary file.
 
-Keep values to a single balanced LaTeX fragment under standard document catcodes. Escape literal percent and hash signs as `\%` and `\#`. Balanced braces, escaped braces, math syntax, alignment tokens, and ordinary control sequences are allowed. Bare comments and parameter tokens, a dangling backslash, TeX `^^` notation, and direct nested `\dynval` or `\dynvalraw` calls are rejected. Fragments that require local catcode changes, verbatim scanning, or unmatched group boundaries are outside the supported format. Unicode characters need the same engine, fonts, or LaTeX support as if they appeared directly in your document.
+Keep values to a single balanced LaTeX fragment under standard document catcodes. Escape literal percent and hash signs as `\%` and `\#`. Balanced braces, escaped braces, math syntax, alignment tokens, and ordinary control sequences are allowed. Bare comments and parameter tokens, a dangling backslash, TeX `^^` notation, and direct calls to dynamicvalues commands inside CSV values are rejected. Fragments that require local catcode changes, verbatim scanning, or unmatched group boundaries are outside the supported format. Unicode characters need the same engine, fonts, or LaTeX support as if they appeared directly in your document.
 
 ## Make a submission copy
 
@@ -89,6 +108,8 @@ python3 tools/flatten_values.py path/to/main.tex --output path/to/submission
 The directory containing `main.tex` is the project root by default. To use a different build root, pass `--root path/to/project`. Compile the generated entry point from the corresponding output root. Use a fresh output directory outside the source tree or a new direct child of the root.
 
 The flattener replaces both `\dynval` and `\dynvalraw` with the decoded CSV source. For example, `\num{\dynvalraw{rate}}` becomes `\num{1.23e-3}` when the row is `rate,1.23e-3`. The submission copy keeps the surrounding `siunitx` commands and their formatting options.
+
+The flattener converts `\dynround` and `\dynroundqty` to ordinary `\num` and `\qty` calls. For example, `\dynround[figures]{2}{rate}` becomes `\num[round-mode=figures,round-precision=2]{1.23e-3}`. This preserves the original precision in the source and lets `siunitx` round at compile time. Use a literal mode from the table above, a braced integer precision, a literal braced key, and a braced unit for quantities.
 
 The tool follows literal, project-relative `\input` and `\include` paths, including preamble files, keeping the directory layout. It reads CSV loads in preamble order, removes dynamicvalues setup, and substitutes CSV source at each lookup. It copies other project files, including graphics, bibliography files, classes, and styles. It omits the loaded CSVs, `dynamicvalues.sty`, VCS metadata, and stale LaTeX auxiliary files for scanned sources. Use a build root containing the material you intend to copy. Project asset symlinks are copied as links. The source tree is left untouched and unresolved lookups fail before output is written.
 

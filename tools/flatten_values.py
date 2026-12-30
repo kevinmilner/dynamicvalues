@@ -31,7 +31,8 @@ CONDITIONALS = {
     "ifincsname", "ifpdf", "ifxetex", "ifluatex",
 }
 LITERAL_GROUPS = {"detokenize", "showtokens"}
-LOOKUPS = {"dynval", "dynvalraw"}
+ROUND_COMMANDS = {"dynround": r"\num", "dynroundqty": r"\qty"}
+LOOKUPS = {"dynval", "dynvalraw", *ROUND_COMMANDS}
 PACKAGE_COMMANDS = LOOKUPS | {"loadvalues"}
 
 
@@ -106,6 +107,7 @@ class Event:
     start: int
     end: int
     value: str = ""
+    number_command: str = ""
 
 
 class Source:
@@ -161,6 +163,21 @@ class Source:
             raise self.error(origin, f"\\{command} requires a literal braced argument")
         end = self.group_end(start)
         return start, end, self.literal(start + 1, end - 1)
+
+    def rounding(self, pos, origin, command):
+        mode = "places"
+        pos = self.skip_trivia(pos)
+        if self.text[pos:pos + 1] == "[":
+            end = self.group_end(pos, "]")
+            mode = self.literal(pos + 1, end - 1).strip(TRIVIA)
+            if mode not in {"places", "figures", "uncertainty", "none"}:
+                raise self.error(origin, f"unsupported rounding mode {mode!r} in \\{command}")
+            pos = end
+        _, pos, precision = self.argument(pos, origin, command)
+        precision = precision.strip(TRIVIA)
+        if not re.fullmatch(r"[+-]?[0-9]+", precision):
+            raise self.error(origin, f"\\{command} requires a literal integer precision")
+        return pos, f"{ROUND_COMMANDS[command]}[round-mode={mode},round-precision={precision}]"
 
     def filename(self, pos, origin, command):
         start = self.skip_trivia(pos)
@@ -310,10 +327,17 @@ class Source:
                 if conditions or (command not in LOOKUPS and groups):
                     raise self.error(start, f"cannot resolve \\{command} inside a group or conditional")
                 if command in LOOKUPS:
+                    number_command = ""
+                    if command in ROUND_COMMANDS:
+                        pos, number_command = self.rounding(pos, start, command)
                     _, pos, key = self.argument(pos, start, command)
                     if not KEY.fullmatch(key):
                         raise self.error(start, f"invalid literal key {key!r} in \\{command}")
-                    yield Event("lookup", start, pos, key)
+                    if command == "dynroundqty":
+                        # Validate the unit group, then let the scanner preserve its source
+                        # and handle any lookups inside it with the usual rules.
+                        self.argument(pos, start, command)
+                    yield Event("lookup", start, pos, key, number_command)
                 elif command == "includeonly":
                     raise self.error(start, r"remove \includeonly before flattening")
                 else:
@@ -377,6 +401,8 @@ class Source:
                 if event.value not in values:
                     raise self.error(event.start, f"undefined key {event.value!r}")
                 value = values[event.value]
+                if event.number_command:
+                    value = f"{event.number_command}{{{value}}}"
                 pieces.append((value, event))
             cursor = event.end
         pieces.append((self.text[cursor:], None))

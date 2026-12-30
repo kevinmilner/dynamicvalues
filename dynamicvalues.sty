@@ -1,5 +1,5 @@
 \NeedsTeXFormat{LaTeX2e}[2023-11-01]
-\ProvidesExplPackage{dynamicvalues}{2026-12-29}{0.2.0}
+\ProvidesExplPackage{dynamicvalues}{2026-12-30}{0.3.0}
   {Substitute LaTeX values from CSV lookup tables}
 
 \msg_new:nnn { dynamicvalues } { command-exists }
@@ -14,8 +14,10 @@
   { CSV~file~'#1',~line~#2:~key~'#3'~replaces~a~value~from~'#4'. }
 \msg_new:nnn { dynamicvalues } { undefined }
   { Undefined~key~'\tl_to_str:n {#1}'. }
+\msg_new:nnn { dynamicvalues } { siunitx-required }
+  { Load~\token_to_str:N \usepackage {siunitx}~in~the~preamble~to~use~the~rounding~commands. }
 
-\clist_map_inline:nn { \dynval, \dynvalraw, \loadvalues }
+\clist_map_inline:nn { \dynval, \dynvalraw, \dynround, \dynroundqty, \loadvalues }
   {
     \cs_if_exist:NT #1
       { \msg_fatal:nnn { dynamicvalues } { command-exists } {#1} }
@@ -47,7 +49,10 @@
 \regex_const:Nn \c__dynamicvalues_source_check_regex { [\\\%\#\^\{\}] }
 \regex_const:Nn \c__dynamicvalues_control_regex { \\ (?: [A-Za-z]+ | . ) }
 \regex_const:Nn \c__dynamicvalues_nested_regex
-  { \A (?: [^\\] | \\ (?: [A-Za-z]+ | . ) )*? \\ (?: dynval(?:raw)? | loadvalues ) (?: [^A-Za-z] | \Z ) }
+  {
+    \A (?: [^\\] | \\ (?: [A-Za-z]+ | . ) )*? \\
+    (?: dynval(?:raw)? | dynround(?:qty)? | loadvalues ) (?: [^A-Za-z] | \Z )
+  }
 \cs_generate_variant:Nn \regex_extract_once:NnNTF { NVN }
 \cs_generate_variant:Nn \regex_match:NnTF { NV }
 \cs_generate_variant:Nn \regex_match:nnTF { nV }
@@ -289,6 +294,19 @@
     \__dynamicvalues_lookup:nn {#1}
       { \msg_expandable_error:nnn { dynamicvalues } { undefined } {#1} }
   }
+
+% Check at use time so either package order works. Expand to siunitx's own
+% commands so its PDF-string definitions also apply in headings.
+\cs_new:Npn \__dynamicvalues_round:Nnnnn #1#2#3#4#5
+  {
+    \use:c { @ifpackageloaded } { siunitx }
+      { #1 [round-mode=#2,round-precision=#3] { \dynvalraw{#4} } #5 }
+      { \msg_error:nn { dynamicvalues } { siunitx-required } }
+  }
+\NewExpandableDocumentCommand \dynround { O{places} m m }
+  { \__dynamicvalues_round:Nnnnn \num {#1} {#2} {#3} { } }
+\NewExpandableDocumentCommand \dynroundqty { O{places} m m m }
+  { \__dynamicvalues_round:Nnnnn \qty {#1} {#2} {#3} { {#4} } }
 
 \cs_new:Npn \__dynamicvalues_bookmark:n #1
   { \__dynamicvalues_lookup:nn {#1} { \__dynamicvalues_placeholder:n {#1} } }

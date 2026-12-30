@@ -140,6 +140,11 @@ ct}.
             (r"\dynval{\somemacro}", "invalid literal key"),
             (r"\num{\dynvalraw{missing}}", "undefined key 'missing'"),
             (r"\dynvalraw{bad key}", r"invalid literal key 'bad key' in \dynvalraw"),
+            (r"\dynround{2}{missing}", "undefined key 'missing'"),
+            (r"\dynround[bogus]{2}{one}", "unsupported rounding mode"),
+            (r"\dynround[figures]{\precision}{one}", "literal integer precision"),
+            (r"\dynroundqty{1}{one}", "literal braced argument"),
+            (r"\dynroundqty{1}{one}{\dynval{missing}}", "undefined key 'missing'"),
             (r"\input{\filemacro}", "literal project-relative filename"),
             (r"\input{../outside.tex}", "path escapes"),
             (r"\input{missing}", "cannot read project input file"),
@@ -178,6 +183,29 @@ ct}.
         self.assertEqual(result.returncode, 0, result.stderr)
         expected = "\\num{-1.2300e-03} and -1.2300e-03\n% lookup\n-1.2300e-03 " + literals
         self.assertEqual((self.destination / "section.tex").read_text(), expected)
+
+    def test_rounding_keeps_precision_and_units_in_submission_source(self):
+        self.put("values.csv", "rate,27.045935\nunit,yr\n")
+        self.document(body=r"""
+\dynround{0}{rate}
+\dynround[figures]{3}{rate}
+\dynround% comment
+[places]{-1}{rate}
+\dynroundqty{1}{rate}{events/\dynval{unit}}
+\dynroundqty[figures]{2}{rate}{\metre\per\second\squared}
+\verb|\dynround{2}{missing}|
+""")
+        result = self.flatten()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(r"""
+\num[round-mode=places,round-precision=0]{27.045935}
+\num[round-mode=figures,round-precision=3]{27.045935}
+% comment
+\num[round-mode=places,round-precision=-1]{27.045935}
+\qty[round-mode=places,round-precision=1]{27.045935}{events/yr}
+\qty[round-mode=figures,round-precision=2]{27.045935}{\metre\per\second\squared}
+\verb|\dynround{2}{missing}|
+""", (self.destination / "main.tex").read_text())
 
     def test_supports_root_relative_paths_and_control_word_boundaries(self):
         self.put("docs/main.tex", "\n".join([
@@ -243,6 +271,8 @@ class TeXTests(ProjectTest):
             ("key,value\none,^^25\n", "double caret"),
             ("key,value\none,\\dynval{other}\n", "dynamicvalues commands inside a value"),
             ("key,value\none,\\num{\\dynvalraw{other}}\n", "dynamicvalues commands inside a value"),
+            ("key,value\none,\\dynround{2}{other}\n", "dynamicvalues commands inside a value"),
+            ("key,value\none,\\dynroundqty{1}{other}{m}\n", "dynamicvalues commands inside a value"),
             ("key,value\none,1\none,2\n", "duplicate key 'one'"),
         ]
         self.document()
@@ -262,7 +292,7 @@ class TeXTests(ProjectTest):
     def test_missing_csv_and_command_collision(self):
         self.document()
         self.assertIn("Cannot open CSV file 'values.csv'", self.run_tex().stdout)
-        for name in ("dynval", "dynvalraw", "loadvalues"):
+        for name in ("dynval", "dynvalraw", "dynround", "dynroundqty", "loadvalues"):
             with self.subTest(name=name):
                 self.put("main.tex", "\n".join([
                     r"\documentclass{article}", rf"\newcommand{{\{name}}}{{existing}}",
@@ -286,16 +316,64 @@ class TeXTests(ProjectTest):
         )
         self.assertTeXOk(self.run_tex())
 
+    def test_rounding_only_requires_siunitx_on_use(self):
+        self.put("values.csv", "one,1.2\n")
+        self.document(body=r"""
+\IfPackageLoadedTF{siunitx}{\errmessage{Unexpected siunitx dependency}}{}
+\dynval{one} and \dynvalraw{one}
+""")
+        self.assertTeXOk(self.run_tex())
+        for lookup in (r"\dynround{1}{one}", r"\dynroundqty[figures]{2}{one}{m}"):
+            with self.subTest(lookup=lookup):
+                self.document(body=lookup)
+                result = self.run_tex()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(r"Load \usepackage{siunitx}", result.stdout)
+
+    @unittest.skipUnless(SIUNITX, "siunitx is required to test rounding modes")
+    def test_rounding_modes_and_quantities_survive_flattening(self):
+        self.put("values.csv", "obs.gnmi.union.m5.rate,27.045935\nmeasurement,1.2345(67)\n")
+        self.document(
+            preamble=r"\usepackage{siunitx,hyperref}\loadvalues{values.csv}",
+            body=r"""
+\section{Rate \dynround{1}{obs.gnmi.union.m5.rate}}
+\dynroundqty{2}{obs.gnmi.union.m5.rate}{events/yr}\par
+\dynround[figures]{2}{obs.gnmi.union.m5.rate}\par
+\dynroundqty[figures]{3}{obs.gnmi.union.m5.rate}{\metre}\par
+\dynround[uncertainty]{1}{measurement}\par
+\dynround[none]{1}{obs.gnmi.union.m5.rate}
+""",
+        )
+        result = self.run_tex(runs=2)
+        self.assertTeXOk(result)
+        self.assertNotIn("Token not allowed in a PDF string", result.stdout)
+        flattened = self.flatten()
+        self.assertEqual(flattened.returncode, 0, flattened.stderr)
+        self.assertTeXOk(self.run_tex(self.destination, runs=2))
+        self.assertEqual((self.project / "main.out").read_bytes(),
+                         (self.destination / "main.out").read_bytes())
+        if PDFTEXT:
+            before, after = (
+                subprocess.check_output([PDFTEXT, "-layout", "main.pdf", "-"], cwd=tree, text=True)
+                for tree in (self.project, self.destination)
+            )
+            self.assertIn("Rate 27.0", " ".join(before.split()))
+            self.assertIn("27.05 events/yr", " ".join(before.split()))
+            self.assertIn("1.235(7)", before)
+            self.assertEqual(before, after)
+
     @unittest.skipUnless(SIUNITX, "siunitx is required to test number parsing")
     def test_siunitx_reports_the_missing_key(self):
         self.put("values.csv", "one,1\n")
-        self.document(
-            preamble=r"\usepackage{siunitx}\loadvalues{values.csv}",
-            body=r"\num{\dynvalraw{missing_key-2}}",
-        )
-        result = self.run_tex()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Undefined key 'missing_key-2'", result.stdout)
+        for lookup in (r"\num{\dynvalraw{missing_key-2}}", r"\dynround{1}{missing_key-2}"):
+            with self.subTest(lookup=lookup):
+                self.document(
+                    preamble=r"\usepackage{siunitx}\loadvalues{values.csv}",
+                    body=lookup,
+                )
+                result = self.run_tex()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Undefined key 'missing_key-2'", result.stdout)
 
     @unittest.skipUnless(SIUNITX, "siunitx is required to test numeric formatting and alignment")
     def test_siunitx_numbers_tables_and_bookmarks_survive_flattening(self):
